@@ -7,7 +7,7 @@ from selenium.common.exceptions import TimeoutException
 import os
 
 # Streamlit app URL from environment variable (or default)
-STREAMLIT_URL = os.environ.get("https://cyberpunknexusv1-kibkrafp4rymcfc9eo5c3b.streamlit.app/")
+STREAMLIT_URL = os.environ.get("STREAMLIT_APP_URL", "https://apexreader-yknmrt5cexmcn5lwsytpyw.streamlit.app/")
 
 def main():
     options = Options()
