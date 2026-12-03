@@ -1,5 +1,8 @@
 name: Wake Streamlit App
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: "0 */4 * * *"   # Runs every 4 hours
@@ -8,6 +11,7 @@ on:
 jobs:
   wake:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
@@ -27,6 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      # This runs the main.py script we fixed to target nexusmintv1
       - name: Run Selenium script
+        env:
+          STREAMLIT_APP_URL: ${{ vars.STREAMLIT_APP_URL }}
         run: python main.py
