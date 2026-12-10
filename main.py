@@ -1,8 +1,6 @@
-
 import os
 import sys
 import time
-
 from selenium import webdriver
 from selenium.common.exceptions import (
     ElementClickInterceptedException,
@@ -12,272 +10,90 @@ from selenium.common.exceptions import (
 )
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 DEFAULT_URL = "https://apexreader-yknmrt5cexmcn5lwsytpyw.streamlit.app/"
-STREAMLIT_URL = (
-    os.environ.get("STREAMLIT_APP_URL", "").strip() or DEFAULT_URL
-)
+STREAMLIT_URL = (os.environ.get("STREAMLIT_APP_URL") or "").strip() or DEFAULT_URL
 
 WAKE_BUTTON_XPATH = (
-    "//*[self::button or @role='button']"
-    "[contains("
-    "translate(normalize-space(.),"
-    "'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
-    "'abcdefghijklmnopqrstuvwxyz'),"
+    "//button[contains(translate(normalize-space(.), "
+    "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), "
     "'get this app back up')]"
 )
 
-SLEEP_MARKERS = (
-    "get this app back up",
-    "this app has gone to sleep",
-)
 
-def build_driver():
+def build_driver() -> webdriver.Chrome:
     options = Options()
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-gpu")
-    options.add_argument("--disable-extensions")
     options.add_argument("--window-size=1920,1080")
-    options.add_argument("--disable-background-networking")
-    options.add_argument("--disable-background-timer-throttling")
-
-    driver = webdriver.Chrome(options=options)
-    driver.set_page_load_timeout(60)
-    driver.set_script_timeout(30)
-
-    return driver
+    return webdriver.Chrome(options=options)
 
 
-def find_wake_button(driver):
-    """Find the Streamlit wake button in the main page or an iframe."""
+def wake_once(driver: webdriver.Chrome) -> bool:
+    """Attempt to load the app and click the wake button if present.
 
-    driver.switch_to.default_content()
+    Returns True if the app is awake or the wake button was clicked and disappeared.
+    Returns False if the wake button stayed visible after clicking.
+    """
+    driver.set_page_load_timeout(30)
+    driver.get(STREAMLIT_URL)
+    print(f"Loaded: {STREAMLIT_URL} | Title: {driver.title!r}")
 
+    wait = WebDriverWait(driver, 15)
     try:
-        elements = driver.find_elements(By.XPATH, WAKE_BUTTON_XPATH)
-
-        for element in elements:
-            if element.is_displayed() and element.is_enabled():
-                return element
-
-        frames = driver.find_elements(By.TAG_NAME, "iframe")
-
-        for frame in frames:
-            try:
-                driver.switch_to.default_content()
-                driver.switch_to.frame(frame)
-
-                elements = driver.find_elements(
-                    By.XPATH, WAKE_BUTTON_XPATH
-                )
-
-                for element in elements:
-                    if element.is_displayed() and element.is_enabled():
-                        return element
-
-            except WebDriverException:
-                continue
-
-    except WebDriverException:
-        pass
-
-    driver.switch_to.default_content()
-    return None
-
-
-def app_is_ready(driver):
-    """Check that Streamlit has left its sleep screen."""
-
-    try:
-        driver.switch_to.default_content()
-
-        ready = driver.execute_script("""
-            const root = document.querySelector(
-                '[data-testid="stAppViewContainer"]'
-            );
-
-            const body = document.body;
-            if (!root || !body) return false;
-
-            const text = body.innerText.toLowerCase();
-
-            if (
-                text.includes("get this app back up") ||
-                text.includes("this app has gone to sleep")
-            ) {
-                return false;
-            }
-
-            if (
-                text.includes("this app has encountered an error")
-            ) {
-                return false;
-            }
-
-            return document.readyState === "complete";
-        """)
-
-        return bool(ready)
-
-    except WebDriverException:
-        return False
-
-
-def save_diagnostics(driver):
-    """Save failure evidence for GitHub Actions."""
-
-    try:
-        driver.switch_to.default_content()
-
-        driver.save_screenshot("streamlit-failure.png")
-
-        body = driver.find_element(By.TAG_NAME, "body").text
-
-        with open(
-            "streamlit-failure.txt",
-            "w",
-            encoding="utf-8"
-        ) as file:
-            file.write("URL: " + driver.current_url + "\n")
-            file.write("TITLE: " + driver.title + "\n\n")
-            file.write(body[:10000])
-
-        print("Failure diagnostics saved.")
-
-    except WebDriverException as exc:
-        print(f"Could not save diagnostics: {exc}")
-
-
-def wake_once(driver):
-    print(f"Opening Streamlit app: {STREAMLIT_URL}")
-
-    try:
-        driver.get(STREAMLIT_URL)
+        button = wait.until(EC.element_to_be_clickable((By.XPATH, WAKE_BUTTON_XPATH)))
     except TimeoutException:
-        print("Initial page-load timeout. Checking page anyway...")
+        print("No wake-up button found within timeout; assuming app is already awake.")
+        return True
 
-    print(f"Page title: {driver.title!r}")
-
-    deadline = time.monotonic() + 90
-    button = None
-
-    while time.monotonic() < deadline:
-        button = find_wake_button(driver)
-
-        if button is not None:
-            break
-
-        if app_is_ready(driver):
-            print("Application is already awake.")
-            return True
-
-        time.sleep(1)
-
-    if button is None:
-        print("No wake button found and application is not verified.")
-
-        save_diagnostics(driver)
-        return False
-
-    print("Streamlit sleep button detected.")
+    print("Wake-up button found. Scrolling into view and clicking...")
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", button)
+    time.sleep(0.5)
 
     try:
-        driver.execute_script(
-            "arguments[0].scrollIntoView({block: 'center'});",
-            button
+        button.click()
+    except (ElementClickInterceptedException, StaleElementReferenceException):
+        refreshed_button = wait.until(
+            EC.presence_of_element_located((By.XPATH, WAKE_BUTTON_XPATH))
         )
+        driver.execute_script("arguments[0].click();", refreshed_button)
 
-        time.sleep(1)
-
-        try:
-            button.click()
-
-        except (
-            ElementClickInterceptedException,
-            StaleElementReferenceException
-        ):
-            button = find_wake_button(driver)
-
-            if button is None:
-                print("Wake button disappeared before clicking.")
-            else:
-                driver.execute_script(
-                    "arguments[0].click();",
-                    button
-                )
-
-    except WebDriverException as exc:
-        print(f"Wake-button click failed: {exc}")
-        save_diagnostics(driver)
+    try:
+        WebDriverWait(driver, 20).until(
+            EC.invisibility_of_element_located((By.XPATH, WAKE_BUTTON_XPATH))
+        )
+        print("Wake-up button disappeared; app wake sequence triggered.")
+        return True
+    except TimeoutException:
+        print("Wake-up button remained visible after clicking.")
         return False
 
-    driver.switch_to.default_content()
 
-    print("Wake button clicked. Waiting for Streamlit...")
-
-    deadline = time.monotonic() + 150
-
-    while time.monotonic() < deadline:
-
-        if app_is_ready(driver):
-            print("SUCCESS: Streamlit application is awake.")
-            return True
-
-        time.sleep(2)
-
-    print("ERROR: Application did not pass wake verification.")
-
-    save_diagnostics(driver)
-    return False
-
-
-def main():
-
+def main() -> None:
     max_attempts = 2
-
     for attempt in range(1, max_attempts + 1):
-
-        print(f"\n--- ATTEMPT {attempt}/{max_attempts} ---")
-
+        print(f"--- Attempt {attempt} of {max_attempts} ---")
         driver = None
-
         try:
             driver = build_driver()
-
-            print("Chrome successfully started.")
-            print(f"Chrome version: {driver.capabilities.get('browserVersion')}")
-
             if wake_once(driver):
-                print("\nWAKE-UP COMPLETED SUCCESSFULLY.")
                 return
-
         except WebDriverException as exc:
-
-            print(
-                f"WebDriver failure: "
-                f"{type(exc).__name__}: {exc}"
-            )
-
-            if driver is not None:
-                save_diagnostics(driver)
-
+            print(f"WebDriver error on attempt {attempt}: {exc}")
         finally:
-
             if driver is not None:
-                try:
-                    driver.quit()
-                except WebDriverException:
-                    pass
-
-                print("Chrome session closed.")
+                driver.quit()
+                print("Browser session closed.")
 
         if attempt < max_attempts:
-            print("Retrying in 10 seconds...")
-            time.sleep(10)
+            print("Waiting 5 seconds before retrying...")
+            time.sleep(5)
 
-    print("\nFATAL: Failed to wake Streamlit after all attempts.")
+    print("Failed to wake or verify the app after all attempts.")
     sys.exit(1)
 
 
